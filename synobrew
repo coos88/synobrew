@@ -1,0 +1,31 @@
+#!/bin/bash
+# synobrew — runs Homebrew inside the synobrew Docker container.
+# Use this for install/upgrade/update. Keep the real brew at
+# /home/linuxbrew/.linuxbrew/bin/brew for shellenv on the host.
+set -euo pipefail
+
+IMAGE="${SYNOBREW_IMAGE:-synobrew}"
+REAL_BREW=/home/linuxbrew/.linuxbrew/Homebrew/bin/brew
+
+if ! docker version >/dev/null 2>&1; then
+  cat <<EOF >&2
+ERROR: docker is not accessible. Add yourself to the 'docker' group and re-login.
+       Or run bootstrap.sh to set up synobrew.
+EOF
+  exit 1
+fi
+
+DOCKER_FLAGS=(--rm -i)
+[ -t 0 ] && [ -t 1 ] && DOCKER_FLAGS+=(-t)
+
+exec docker run "${DOCKER_FLAGS[@]}" \
+  --user "$(id -u):$(id -g)" \
+  -v /etc/passwd:/etc/passwd:ro \
+  -v /etc/group:/etc/group:ro \
+  -v /home/linuxbrew:/home/linuxbrew \
+  -v "$HOME":"$HOME" \
+  -e HOME="$HOME" \
+  -e BASH_ENV= \
+  -e ENV= \
+  "$IMAGE" \
+  "$REAL_BREW" "$@"

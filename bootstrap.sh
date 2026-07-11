@@ -1,18 +1,19 @@
 #!/bin/bash
 # synobrew bootstrap — build the image, clone Homebrew into the host-mounted
-# prefix, run brew update, install the wrapper.
+# prefix, run brew update, install the synobrew CLI.
 #
 # Configurable via env vars:
 #   SYNOBREW_PREFIX_HOST   default: $HOME/linuxbrew
 #   SYNOBREW_IMAGE         default: synobrew
-#   SYNOBREW_WRAPPER_DEST  default: $HOME/.local/bin/brew
+#   SYNOBREW_CLI_DEST      default: $HOME/.local/bin/synobrew
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PREFIX_HOST="${SYNOBREW_PREFIX_HOST:-$HOME/linuxbrew}"
 PREFIX_LINK=/home/linuxbrew
 IMAGE="${SYNOBREW_IMAGE:-synobrew}"
-WRAPPER_DEST="${SYNOBREW_WRAPPER_DEST:-$HOME/.local/bin/brew}"
+CLI_DEST="${SYNOBREW_CLI_DEST:-$HOME/.local/bin/synobrew}"
+LEGACY_BREW_WRAPPER="$HOME/.local/bin/brew"
 
 if ! docker version >/dev/null 2>&1; then
   echo "ERROR: docker is not accessible. Add yourself to the 'docker' group and re-login." >&2
@@ -57,39 +58,65 @@ else
   docker run --rm \
     --user "$(id -u):$(id -g)" \
     -v /etc/passwd:/etc/passwd:ro \
+    -v /etc/group:/etc/group:ro \
     -v /home/linuxbrew:/home/linuxbrew \
     -e HOME="$HOME" \
+    -e BASH_ENV= \
+    -e ENV= \
     "$IMAGE" \
     bash -ec '
-      mkdir -p /home/linuxbrew/.linuxbrew
-      git clone --depth=1 https://github.com/Homebrew/brew /home/linuxbrew/.linuxbrew/Homebrew
       mkdir -p /home/linuxbrew/.linuxbrew/bin
-      ln -sf ../Homebrew/bin/brew /home/linuxbrew/.linuxbrew/bin/brew
+      git clone --depth=1 https://github.com/Homebrew/brew /home/linuxbrew/.linuxbrew/Homebrew
     '
 fi
 
-echo "==> brew update"
-docker run --rm \
-  --user "$(id -u):$(id -g)" \
-  -v /etc/passwd:/etc/passwd:ro \
-  -v /home/linuxbrew:/home/linuxbrew \
-  -v "$HOME":"$HOME" \
-  -e HOME="$HOME" \
-  "$IMAGE" \
-  /home/linuxbrew/.linuxbrew/bin/brew update --force --quiet
+mkdir -p "$PREFIX_LINK/.linuxbrew/bin"
+ln -sf ../Homebrew/bin/brew "$PREFIX_LINK/.linuxbrew/bin/brew"
+echo "==> Linked $PREFIX_LINK/.linuxbrew/bin/brew -> Homebrew/bin/brew"
 
-mkdir -p "$(dirname "$WRAPPER_DEST")"
-install -m 0755 "$HERE/brew" "$WRAPPER_DEST"
-echo "==> Installed wrapper at $WRAPPER_DEST"
+REAL_BREW=/home/linuxbrew/.linuxbrew/Homebrew/bin/brew
+
+run_brew() {
+  docker run --rm \
+    --user "$(id -u):$(id -g)" \
+    -v /etc/passwd:/etc/passwd:ro \
+    -v /etc/group:/etc/group:ro \
+    -v /home/linuxbrew:/home/linuxbrew \
+    -v "$HOME":"$HOME" \
+    -e HOME="$HOME" \
+    -e BASH_ENV= \
+    -e ENV= \
+    "$IMAGE" \
+    "$REAL_BREW" "$@"
+}
+
+echo "==> brew update"
+run_brew update --force --quiet
+
+echo "==> Ensuring portable Ruby"
+run_brew vendor-install ruby
+
+mkdir -p "$(dirname "$CLI_DEST")"
+install -m 0755 "$HERE/synobrew" "$CLI_DEST"
+echo "==> Installed synobrew CLI at $CLI_DEST"
+
+if [ -e "$LEGACY_BREW_WRAPPER" ] && [ ! -L "$LEGACY_BREW_WRAPPER" ]; then
+  echo "==> Removing legacy ~/.local/bin/brew wrapper (use synobrew instead)" >&2
+  rm -f "$LEGACY_BREW_WRAPPER"
+elif [ -L "$LEGACY_BREW_WRAPPER" ]; then
+  echo "WARNING: $LEGACY_BREW_WRAPPER is a symlink — remove manually if undesired." >&2
+fi
 
 cat <<EOF
 
-Done. Make sure the wrapper and brew prefix are on PATH:
+Done. Add ~/.local/bin to PATH if needed:
 
   export PATH="\$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:\$PATH"
 
-Open a new shell and try:
+Use synobrew for package management (runs in Docker):
 
-  brew install jq
+  synobrew install jq
   jq --version
+
+Keep /home/linuxbrew/.linuxbrew/bin/brew for shellenv only — do not replace it.
 EOF
